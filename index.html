@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Cyber-Funk Playlist Visualizer + Beat Flash</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body, html { margin:0; padding:0; overflow:hidden; background:#000; height:100vh; width:100vw; font-family:Arial; transition: background-color 0.05s; }
+#upload-container { position:absolute; top:20px; left:50%; transform:translateX(-50%); z-index:10; text-align:center; color:#0ff; }
+#fileInput { display:none; }
+.custom-btn { background: linear-gradient(90deg,#ff00cc,#00ffff); padding:12px 25px; border:none; border-radius:10px; color:white; font-size:16px; cursor:pointer; box-shadow:0 0 20px #ff00cc; transition:0.3s; }
+.custom-btn:hover { box-shadow:0 0 30px #00ffff; }
+#songName { margin-top:10px; font-size:14px; color:#0ff; }
+#playlist { position:absolute; top:140px; left:50%; transform:translateX(-50%); color:#0ff; z-index:10; text-align:center; max-height:200px; overflow-y:auto; width:90%; font-size:14px; }
+#playlist div { padding:5px 10px; cursor:pointer; border-bottom:1px solid #0ff; transition:0.2s; }
+#playlist div:hover { background: rgba(0,255,255,0.2); }
+#enableTorch { position:absolute; top:80px; left:50%; transform:translateX(-50%); padding:10px 20px; font-size:16px; border:none; border-radius:10px; background:#ff0; color:#000; cursor:pointer; z-index:10; }
+canvas { display:block; }
+</style>
+</head>
+<body>
+
+<div id="upload-container">
+  <label class="custom-btn" for="fileInput">🎵 Add Songs</label>
+  <input type="file" id="fileInput" accept="audio/*" multiple>
+  <div id="songName">No song playing</div>
+</div>
+
+<button id="enableTorch">Enable Flashlight (Android Only)</button>
+
+<div id="playlist"></div>
+
+<canvas id="c"></canvas>
+<audio id="audio" controls></audio>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let width, height;
+function resize(){ width=canvas.width=window.innerWidth; height=canvas.height=window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+const audio = document.getElementById('audio');
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const analyser = audioCtx.createAnalyser();
+analyser.fftSize = 256;
+const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+// Connect audio source
+const sourceNode = audioCtx.createMediaElementSource(audio);
+sourceNode.connect(analyser);
+analyser.connect(audioCtx.destination);
+
+// Playlist
+let playlist = [];
+let currentIndex = 0;
+let animationStarted = false;
+const playlistDiv = document.getElementById('playlist');
+
+// Torch variables
+let track = null;
+let torchEnabled = false;
+
+// Enable flashlight button
+document.getElementById('enableTorch').addEventListener('click', async ()=>{
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        track = stream.getVideoTracks()[0];
+        const imageCapture = new ImageCapture(track);
+        const capabilities = await imageCapture.getPhotoCapabilities();
+        if(capabilities.torch){
+            torchEnabled = true;
+            alert("Flashlight enabled! It will now flash with the music beats.");
+        } else {
+            track = null;
+            alert("Torch not supported on this device.");
+        }
+    } catch(e){
+        console.log("Torch access failed:", e);
+        alert("Torch access failed or not supported on this device.");
+    }
+});
+
+// Animate visualizer + beat flash
+function animate(){
+    requestAnimationFrame(animate);
+    analyser.getByteFrequencyData(dataArray);
+
+    // Clear with slight fade
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(0,0,width,height);
+
+    const barCount = dataArray.length;
+    const maxBarWidth = 12;
+    const spacing = 4;
+    const totalWidth = barCount*(maxBarWidth+spacing);
+    const startX = (width-totalWidth)/2;
+
+    let sum = 0;
+
+    for(let i=0;i<barCount;i++){
+        let value = dataArray[i];
+        sum += value;
+        if(i<10) value *= 2;
+        const barHeight = value*2.5;
+        const x = startX + i*(maxBarWidth+spacing);
+        const y = height - barHeight;
+
+        const hue = (i*7 + value*3 + performance.now()/5)%360;
+        ctx.fillStyle = `hsl(${hue},100%,60%)`;
+        ctx.shadowBlur = 25;
+        ctx.shadowColor = `hsl(${hue},100%,80%)`;
+        ctx.fillRect(x,y,maxBarWidth,barHeight);
+    }
+
+    // Beat detection
+    const avg = sum / barCount;
+    const threshold = 160;
+
+    if(avg > threshold){
+        if(track && torchEnabled){
+            // Flash flashlight
+            track.applyConstraints({ advanced: [{ torch: true }] });
+            setTimeout(()=>{ track.applyConstraints({ advanced: [{ torch: false }] }); }, 80);
+        } 
+        // Always flash screen as fallback
+        document.body.style.backgroundColor = "red";
+        setTimeout(()=>{ document.body.style.backgroundColor = "black"; }, 80);
+    }
+}
+
+// Play a song by index
+function playSong(index){
+    if(index<0 || index>=playlist.length) return;
+    currentIndex = index;
+    const file = playlist[index];
+    audio.src = URL.createObjectURL(file);
+
+    audio.oncanplay = async () => {
+        if(audioCtx.state === 'suspended') await audioCtx.resume();
+        audio.play().catch(()=>console.log("User interaction required"));
+        document.getElementById('songName').textContent = "Playing: "+file.name;
+        updatePlaylistUI();
+    };
+}
+
+// Update playlist UI
+function updatePlaylistUI(){
+    playlistDiv.innerHTML = '';
+    playlist.forEach((song, i)=>{
+        const div = document.createElement('div');
+        div.textContent = song.name;
+        if(i === currentIndex) div.style.color = "#ff0"; // highlight current
+        div.addEventListener('click', ()=>playSong(i));
+        playlistDiv.appendChild(div);
+    });
+}
+
+// Auto-play next song
+audio.addEventListener('ended', ()=>{
+    if(currentIndex+1 < playlist.length){
+        playSong(currentIndex+1);
+    } else {
+        document.getElementById('songName').textContent = "Playlist finished";
+    }
+});
+
+// File selection
+document.getElementById('fileInput').addEventListener('change', e=>{
+    const files = Array.from(e.target.files);
+    if(files.length===0) return;
+
+    playlist.push(...files);
+    updatePlaylistUI();
+
+    if(!audio.src){
+        playSong(0);
+    }
+
+    if(!animationStarted){
+        animationStarted = true;
+        animate();
+    }
+});
+</script>
+
+</body>
+</html>
